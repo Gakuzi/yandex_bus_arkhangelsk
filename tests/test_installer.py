@@ -1,8 +1,9 @@
 """Installer checks using fake SSH/sudo and temporary config, never real HA."""
+
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 def run(*args, env=None):
@@ -13,7 +14,9 @@ def test_dry_run_does_not_invoke_ssh(tmp_path):
     ssh.write_text("#!/bin/sh\nexit 99\n")
     ssh.chmod(0o755)
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
-    result = run("bash", str(ROOT / "install.sh"), "user@fixture", "demo config", "--dry-run", env=env)
+    result = run(
+        "bash", str(ROOT / "install.sh"), "user@fixture", "demo config", "--dry-run", env=env
+    )
     assert result.returncode == 0, result.stderr
     assert "удалённых операций нет" in result.stdout
 

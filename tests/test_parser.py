@@ -12,9 +12,9 @@ from custom_components.yandex_bus_arkhangelsk.coordinator import (
     extract_stop_id,
     map_region_from_stop_url,
     parse_stop_reference,
+    parse_yandex_stop_html,
     resolve_stop_url,
     route_map_url,
-    parse_yandex_stop_html,
 )
 
 
