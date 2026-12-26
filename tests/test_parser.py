@@ -199,6 +199,12 @@ def test_uses_scheduled_when_estimated_missing():
          "9642962", "213/moscow", "stop__9642962"),
         ("https://yandex.ru/maps/2/saint-petersburg/stops/123456/",
          "123456", "2/saint-petersburg", "123456"),
+        # Public URL format documented by https://www.home-assistant.io/integrations/yandex_transport
+        ("https://yandex.ru/maps/213/moscow/?ll=37.722565%2C55.806662&"
+         "masstransit%5BstopId%5D=stop__9642962&mode=masstransit&z=16.52",
+         "9642962", "213/moscow", "stop__9642962"),
+        ("https://yandex.ru/maps/2/saint-petersburg/?masstransit[stopId]=stop__123456",
+         "123456", "2/saint-petersburg", "stop__123456"),
     ],
 )
 def test_stop_reference_keeps_city(raw, stop_id, region, stop_path):
@@ -218,6 +224,12 @@ def test_stop_reference_keeps_city(raw, stop_id, region, stop_path):
     "https://yandex.ru/maps/20/arkhangelsk/stops/9831201/extra",
     "https://yandex.ru/maps/20/../stops/9831201/",
     "https://yandex.ru/maps/20/arkhangelsk/?stop=9831201",
+    "https://yandex.ru/maps/213/moscow/?masstransit[stopId]=stop__123456&"
+    "masstransit%5BstopId%5D=stop__456789",
+    "https://yandex.ru/maps/213/moscow/?masstransit[stopId]=station__123456",
+    "https://yandex.ru/maps/213/moscow/?masstransit[stopId]=",
+    "https://yandex.ru/maps/?masstransit[stopId]=stop__123456",
+    "https://evil.example/maps/213/moscow/?masstransit[stopId]=stop__123456",
 ])
 def test_stop_reference_rejects_bad_urls(raw):
     with pytest.raises(ValueError):

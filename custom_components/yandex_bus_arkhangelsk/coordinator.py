@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from datetime import timedelta
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -52,9 +52,28 @@ def parse_stop_reference(raw_input: str) -> tuple[str, str]:
         r"/maps/([0-9]{1,9}/[a-z0-9][a-z0-9-]{0,80})/stops/((?:stop__)?([0-9]{1,12}))/?",
         parsed.path,
     )
-    if not match:
-        raise ValueError("Unsupported Yandex Maps stop URL")
-    region, stop_path, stop_id = match.groups()
+    if match:
+        region, stop_path, stop_id = match.groups()
+    else:
+        # Yandex Maps also exposes a map URL with a selected stop in its query.
+        # Example format documented by Home Assistant's Yandex Transport page.
+        region_match = re.fullmatch(
+            r"/maps/([0-9]{1,9}/[a-z0-9][a-z0-9-]{0,80})/?",
+            parsed.path,
+        )
+        if not region_match:
+            raise ValueError("Unsupported Yandex Maps stop URL")
+        values = parse_qs(
+            parsed.query, keep_blank_values=True, max_num_fields=50
+        ).get("masstransit[stopId]", [])
+        if len(values) != 1:
+            raise ValueError("Exactly one transport stop ID is required")
+        stop_match = re.fullmatch(r"stop__([0-9]{1,12})", values[0])
+        if not stop_match:
+            raise ValueError("Unsupported transport stop ID")
+        region = region_match.group(1)
+        stop_id = stop_match.group(1)
+        stop_path = f"stop__{stop_id}"
     return stop_id, f"https://yandex.ru/maps/{region}/stops/{stop_path}/?l=masstransit"
 
 
