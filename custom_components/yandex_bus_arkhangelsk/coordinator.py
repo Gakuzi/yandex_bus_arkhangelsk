@@ -276,7 +276,9 @@ class YandexBusCoordinator(DataUpdateCoordinator):  # pragma: no cover
         url = self.stop_url
         for hop in range(2):
             async with asyncio.timeout(12):
-                async with self.session.get(url, headers=HEADERS, allow_redirects=False) as response:
+                async with self.session.get(
+                    url, headers=HEADERS, allow_redirects=False
+                ) as response:
                     if response.status in (401, 403, 429):
                         raise TransportSourceBlocked(f"http_{response.status}")
                     if response.status in (301, 302, 303, 307, 308):
