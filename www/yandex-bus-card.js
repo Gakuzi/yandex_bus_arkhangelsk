@@ -516,13 +516,15 @@ class YandexBusCardBase extends HTMLElement {
   }
 
   // Определяем URL фото-заглушки и подпись места.
-  _placePhoto(stopName) {
+  _placePhoto(stopName, legacyRegion) {
     const config = this._config || {};
     const distOverride = config.district_override || '';
     // Своё фото из конфига — приоритет.
     if (config.photo_mode === 'custom' && config.photo) {
       return { url: config.photo, label: (config.photo_label || ''), custom: true };
     }
+    // Архангельские фото не должны назначаться остановкам иных городов.
+    if (!legacyRegion) return { url: '', label: '', custom: false };
     // Фото-заглушка по району/городу.
     if (window.ybPlacePhotoUrl) {
       const url = window.ybPlacePhotoUrl(stopName, distOverride);
@@ -568,11 +570,18 @@ class YandexBusCardBase extends HTMLElement {
       }
     });
 
-    const mapStopUrl = stopId
-      ? `https://yandex.ru/maps/20/arkhangelsk/?masstransit%5BstopId%5D=stop__${stopId}&l=masstransit`
-      : 'https://yandex.ru/maps/20/arkhangelsk/?l=masstransit';
-
-return { stopName, stopId, routes, mapStopUrl, placePhoto: this._placePhoto(stopName) };
+    const fallbackBase = 'https://yandex.ru/maps/20/arkhangelsk/';
+    const stopUrl = typeof attrs.stop_url === 'string' ? attrs.stop_url : '';
+    const match = stopUrl.match(/^https:\/\/yandex\.ru\/maps\/([0-9]{1,9}\/[a-z0-9][a-z0-9-]{0,80})\/stops\/(?:stop__)?([0-9]{1,12})\/?(?:\?l=masstransit)?$/);
+    const validStop = match && String(stopId) === match[2];
+    const mapBaseUrl = validStop ? `https://yandex.ru/maps/${match[1]}/` : fallbackBase;
+    const mapStopUrl = validStop ? stopUrl : (stopId
+      ? `${fallbackBase}?masstransit%5BstopId%5D=stop__${encodeURIComponent(stopId)}&l=masstransit`
+      : `${fallbackBase}?l=masstransit`);
+    return {
+      stopName, stopId, routes, mapStopUrl, mapBaseUrl,
+      placePhoto: this._placePhoto(stopName, mapBaseUrl === fallbackBase),
+    };
   }
 
   _cardWidth() {
@@ -769,11 +778,12 @@ return { stopName, stopId, routes, mapStopUrl, placePhoto: this._placePhoto(stop
     const color = safeColor(this._routeColors[String(route.route)] || '#4f9cf9');
 
     // Ссылка на маршрут на Яндекс.Картах (из данных маршрута или по умолчанию).
+    const mapBaseUrl = stopCtx?.mapBaseUrl || 'https://yandex.ru/maps/20/arkhangelsk/';
     const rawMapUrl = route.map_url
-      || `https://yandex.ru/maps/20/arkhangelsk/?text=автобус%20${encodeURIComponent(route.route)}&l=masstransit`;
-    const routeUrl = (rawMapUrl.startsWith('https://') || rawMapUrl.startsWith('http://'))
+      || `${mapBaseUrl}?text=автобус%20${encodeURIComponent(route.route)}&l=masstransit`;
+    const routeUrl = /^https:\/\/yandex\.ru\/maps\//.test(rawMapUrl)
       ? esc(rawMapUrl)
-      : 'https://yandex.ru/maps/20/arkhangelsk/?l=masstransit';
+      : `${mapBaseUrl}?l=masstransit`;
 
     // Фото-шапка: своё фото из конфига, либо градиент-заглушка с названием остановки.
     const ctx = stopCtx || {};

@@ -4,6 +4,8 @@ DOMAIN = "yandex_bus_arkhangelsk"
 
 CONF_STOP_ID = "stop_id"
 CONF_STOP_NAME = "stop_name"
+CONF_STOP_URL = "stop_url"
+DEFAULT_MAP_REGION = "20/arkhangelsk"
 CONF_TRACKED_ROUTES = "tracked_routes"
 CONF_SCAN_INTERVAL = "scan_interval"
 

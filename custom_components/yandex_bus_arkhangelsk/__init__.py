@@ -10,6 +10,7 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_STOP_ID,
     CONF_STOP_NAME,
+    CONF_STOP_URL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
@@ -35,7 +36,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         CONF_SCAN_INTERVAL, entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     )
 
-    coordinator = YandexBusCoordinator(hass, stop_id, stop_name, interval_sec)
+    coordinator = YandexBusCoordinator(
+        hass, stop_id, stop_name, interval_sec, entry.data.get(CONF_STOP_URL)
+    )
     await coordinator.async_config_entry_first_refresh()
 
     hass.data[DOMAIN][entry.entry_id] = coordinator

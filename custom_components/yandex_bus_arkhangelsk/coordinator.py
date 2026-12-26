@@ -4,12 +4,13 @@ import json
 import logging
 import re
 from datetime import timedelta
+from urllib.parse import quote, urlsplit
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DOMAIN
+from .const import DEFAULT_MAP_REGION, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,7 +33,58 @@ def extract_stop_id(raw_input: str) -> str:
     return raw_input.strip()
 
 
-def parse_yandex_stop_html(html: str, default_name: str) -> dict:
+def parse_stop_reference(raw_input: str) -> tuple[str, str]:
+    """Return stop ID and canonical HTTPS URL; reject arbitrary/ambiguous URLs."""
+    value = (raw_input or "").strip()
+    if not value:
+        raise ValueError("Empty stop reference")
+    # Keep the pre-existing fetch path for numeric IDs and old config entries.
+    legacy = re.fullmatch(r"(?:stop__)?([0-9]{1,12})/?", value)
+    if legacy:
+        stop_id = legacy.group(1)
+        return stop_id, f"https://yandex.ru/maps/{DEFAULT_MAP_REGION}/stops/{stop_id}/?l=masstransit"
+    if any(ord(ch) < 32 for ch in value):
+        raise ValueError("Invalid stop URL")
+    parsed = urlsplit(value)
+    if parsed.scheme != "https" or parsed.netloc.lower() != "yandex.ru":
+        raise ValueError("Only https://yandex.ru stop URLs are accepted")
+    match = re.fullmatch(
+        r"/maps/([0-9]{1,9}/[a-z0-9][a-z0-9-]{0,80})/stops/((?:stop__)?([0-9]{1,12}))/?",
+        parsed.path,
+    )
+    if not match:
+        raise ValueError("Unsupported Yandex Maps stop URL")
+    region, stop_path, stop_id = match.groups()
+    return stop_id, f"https://yandex.ru/maps/{region}/stops/{stop_path}/?l=masstransit"
+
+
+def resolve_stop_url(stop_id: str, stored_url: str | None = None) -> str:
+    """Old entries have only an ID; preserve URLs and entity IDs without writes."""
+    parsed_id, url = parse_stop_reference(stored_url if stored_url is not None else stop_id)
+    if parsed_id != stop_id:
+        raise ValueError("Stored stop URL does not match stop ID")
+    return url
+
+
+def map_region_from_stop_url(stop_url: str) -> str:
+    """Extract the validated region path, never a caller-controlled host."""
+    _, url = parse_stop_reference(stop_url)
+    return urlsplit(url).path.split("/stops/", 1)[0].removeprefix("/maps/")
+
+
+def route_map_url(region: str, line_id: str) -> str:
+    """Build a Yandex Maps route URL; encode external line identifiers."""
+    if not re.fullmatch(r"[0-9]{1,9}/[a-z0-9][a-z0-9-]{0,80}", region):
+        raise ValueError("Invalid region")
+    return (
+        f"https://yandex.ru/maps/{region}/?masstransit%5BlineId%5D="
+        f"{quote(line_id, safe='')}&l=masstransit"
+    )
+
+
+def parse_yandex_stop_html(
+    html: str, default_name: str, region: str = DEFAULT_MAP_REGION
+) -> dict:
     """Парсинг данных по остановке из HTML-кода Яндекс.Карт."""
     parsed_name = default_name
     title_m = re.search(r"Остановка [«\"]([^»\"]+)[»\"]", html)
@@ -120,7 +172,7 @@ def parse_yandex_stop_html(html: str, default_name: str) -> dict:
                 "first_stop": first_stop or "",
                 "last_stop": last_stop or "",
                 "departure_time": departure_time or "",
-                "map_url": f"https://yandex.ru/maps/20/arkhangelsk/?masstransit%5BlineId%5D={line_id}&l=masstransit",
+                "map_url": route_map_url(region, line_id),
             }
             routes_dict[name] = route_data
             routes_list.append(route_data)
@@ -143,7 +195,8 @@ class YandexBusCoordinator(DataUpdateCoordinator):  # pragma: no cover
     """Координатор опроса Яндекс.Карт без блокировки потоков."""
 
     def __init__(
-        self, hass: HomeAssistant, stop_id: str, stop_name: str, scan_interval: int
+        self, hass: HomeAssistant, stop_id: str, stop_name: str, scan_interval: int,
+        stop_url: str | None = None,
     ) -> None:
         super().__init__(
             hass,
@@ -151,14 +204,16 @@ class YandexBusCoordinator(DataUpdateCoordinator):  # pragma: no cover
             name=f"{DOMAIN}_{stop_id}",
             update_interval=timedelta(seconds=scan_interval),
         )
-        self.stop_id = extract_stop_id(stop_id)
+        self.stop_id = str(stop_id)
+        self.stop_url = resolve_stop_url(self.stop_id, stop_url)
+        self.map_region = map_region_from_stop_url(self.stop_url)
         self.stop_name = stop_name
         self.session = async_get_clientsession(hass)
         self._last_good: dict | None = None
         self._consecutive_failures = 0
 
     async def _async_update_data(self) -> dict:
-        url = f"https://yandex.ru/maps/20/arkhangelsk/stops/{self.stop_id}/?l=masstransit"
+        url = self.stop_url
 
         # Несколько попыток с коротким интервалом между ними (ретраи при сбое сети).
         last_err: Exception | None = None
@@ -187,7 +242,7 @@ class YandexBusCoordinator(DataUpdateCoordinator):  # pragma: no cover
                     await asyncio.sleep(1.5 * (attempt + 1))
                 continue
 
-            data = parse_yandex_stop_html(html, self.stop_name)
+            data = parse_yandex_stop_html(html, self.stop_name, self.map_region)
 
             # Если подозрительно пусто (0 маршрутов) — возможно, изменилась структура
             # или яндекс вернул не то. Не перезаписываем последние хорошие данные.

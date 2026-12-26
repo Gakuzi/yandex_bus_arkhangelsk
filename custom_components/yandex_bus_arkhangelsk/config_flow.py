@@ -8,12 +8,13 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_STOP_ID,
     CONF_STOP_NAME,
+    CONF_STOP_URL,
     CONF_TRACKED_ROUTES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MIN_SCAN_INTERVAL,
 )
-from .coordinator import YandexBusCoordinator, extract_stop_id
+from .coordinator import YandexBusCoordinator, parse_stop_reference
 
 
 class YandexBusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -24,6 +25,7 @@ class YandexBusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._discovered_stop_id: str = ""
         self._discovered_stop_name: str = ""
+        self._discovered_stop_url: str = ""
         self._available_routes: list[str] = []
 
     async def async_step_user(self, user_input=None):
@@ -33,12 +35,10 @@ class YandexBusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             raw_input = str(user_input.get(CONF_STOP_ID, "")).strip()
-            stop_id = extract_stop_id(raw_input)
-
-            if not stop_id:
-                errors["base"] = "empty_stop_id"
-            elif not stop_id.isdigit():
-                errors["base"] = "invalid_stop_id"
+            try:
+                stop_id, stop_url = parse_stop_reference(raw_input)
+            except ValueError:
+                errors["base"] = "invalid_stop_id" if raw_input else "empty_stop_id"
             else:
                 await self.async_set_unique_id(stop_id)
                 self._abort_if_unique_id_configured()
@@ -48,7 +48,7 @@ class YandexBusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     or f"Остановка {stop_id}"
                 )
                 coordinator = YandexBusCoordinator(
-                    self.hass, stop_id, manual_name, DEFAULT_SCAN_INTERVAL
+                    self.hass, stop_id, manual_name, DEFAULT_SCAN_INTERVAL, stop_url
                 )
 
                 fetch_ok = False
@@ -59,6 +59,7 @@ class YandexBusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     fetch_ok = False
 
                 self._discovered_stop_id = stop_id
+                self._discovered_stop_url = stop_url
                 self._discovered_stop_name = (
                     coordinator.data.get("stop_name") if coordinator.data else manual_name
                 )
@@ -88,6 +89,7 @@ class YandexBusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     title=self._discovered_stop_name,
                     data={
                         CONF_STOP_ID: self._discovered_stop_id,
+                        CONF_STOP_URL: self._discovered_stop_url,
                         CONF_STOP_NAME: self._discovered_stop_name,
                         CONF_TRACKED_ROUTES: [],
                         CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
@@ -128,6 +130,7 @@ class YandexBusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 title=self._discovered_stop_name,
                 data={
                     CONF_STOP_ID: self._discovered_stop_id,
+                    CONF_STOP_URL: self._discovered_stop_url,
                     CONF_STOP_NAME: self._discovered_stop_name,
                     CONF_TRACKED_ROUTES: selected,
                     CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,

@@ -29,7 +29,21 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 BRANCH="$(git branch --show-current)"
 if [ "$BRANCH" != "main" ]; then
-  echo "Внимание: вы на ветке '$BRANCH' (ожидается main)." >&2
+  echo "Ошибка: релизы создаются только из проверенной main; текущая ветка: $BRANCH" >&2
+  exit 1
+fi
+
+# Запрет повторного или обратного номера версии (SemVer X.Y.Z).
+python3 - "$VERSION" <<'PY_VERSION'
+import sys
+from pathlib import Path
+current = tuple(map(int, Path("VERSION").read_text().strip().split(".")))
+requested = tuple(map(int, sys.argv[1].split(".")))
+if requested <= current:
+    raise SystemExit("Номер релиза должен быть больше текущего")
+PY_VERSION
+if git rev-parse --verify --quiet "refs/tags/v$VERSION" >/dev/null; then
+  echo "Тег уже существует" >&2; exit 1
 fi
 
 # версия в manifest
@@ -53,4 +67,6 @@ git tag "v$VERSION"
 echo
 echo "== Готово. Тег v$VERSION создан. =="
 echo "Для публикации (вручную, осознанно):"
-echo "  git push origin main --tags"
+echo "  git push origin main"
+echo "  git push origin v$VERSION"
+echo "Затем создайте полноценный GitHub Release из тега v$VERSION после успешных проверок CI."
