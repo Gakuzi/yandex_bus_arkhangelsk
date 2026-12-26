@@ -128,7 +128,7 @@ icon: mdi:bus
 ```yaml
 type: markdown
 title: Моё табло
-content: >-
+content: |
   {% set routes = state_attr('sensor.your_stop', 'routes') or [] %}
   {% for route in routes %}
   **№{{ route.route | e }}** — {{ (route.next or 'нет данных') | e }}

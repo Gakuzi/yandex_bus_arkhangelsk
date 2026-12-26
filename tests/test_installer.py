@@ -1,6 +1,7 @@
 """Installer checks using fake SSH/sudo and temporary config, never real HA."""
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -61,3 +62,25 @@ def test_install_validates_target_and_preserves_backup(tmp_path):
     assert (backup / "yandex_bus_arkhangelsk" / "manifest.json").read_text() == "old"
     assert (backup / "yandex-bus-card.js").read_text() == "old card"
     assert not list(target.glob(".transport-install.*"))
+
+def test_remote_config_path_is_quoted(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "ssh.log"
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        '#!/bin/sh\nfor last do :; done\nprintf "%s\\n" "$last" >> "$SSH_LOG"\n'
+        'case "$last" in mktemp*) echo /tmp/yandex-transport.test123;; esac\n'
+    )
+    scp = bin_dir / "scp"
+    scp.write_text("#!/bin/sh\nexit 0\n")
+    for helper in (ssh, scp):
+        helper.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SSH_LOG": str(log)}
+    config = "demo's config with spaces"
+    result = run("bash", str(ROOT / "install.sh"), "user@fixture", config, env=env)
+    assert result.returncode == 0, result.stderr
+    remote = next(line for line in log.read_text().splitlines() if line.startswith("bash "))
+    assert shlex.split(remote) == [
+        "bash", "/tmp/yandex-transport.test123/remote_install.sh", config, "false",
+    ]

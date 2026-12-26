@@ -53,5 +53,6 @@ trap cleanup EXIT
 scp -q "${SSH_OPT[@]}" -r "$SRC_INT" "$HOST:$REMOTE_STAGE/"
 scp -q "${SSH_OPT[@]}" "$REMOTE_SCRIPT" "$HOST:$REMOTE_STAGE/remote_install.sh"
 # POSIX single-quote the path, including embedded apostrophes.
-quoted_config="'${HA_CONFIG//\'/\'\\\'\'}'"
+replacement="'\\''"
+quoted_config="'${HA_CONFIG//\'/$replacement}'"
 ssh "${SSH_OPT[@]}" "$HOST" "bash '$REMOTE_STAGE/remote_install.sh' $quoted_config '$RESTART'"
