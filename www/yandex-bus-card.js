@@ -551,7 +551,8 @@ class YandexBusCardBase extends HTMLElement {
     const stopName = config.title || attrs.stop_name || attrs.friendly_name || 'Остановка';
     const stopId = attrs.stop_id || '';
 
-    let routes = Array.isArray(attrs.routes) ? [...attrs.routes] : [];
+    const stale = attrs.data_stale === true || ['unavailable', 'unknown'].includes(stateObj.state);
+    let routes = (!stale && Array.isArray(attrs.routes)) ? [...attrs.routes] : [];
     let selected = config.selected_buses || [];
     if (typeof selected === 'string') {
       selected = selected.split(',').map((s) => s.trim()).filter(Boolean);
@@ -579,7 +580,7 @@ class YandexBusCardBase extends HTMLElement {
       ? `${fallbackBase}?masstransit%5BstopId%5D=stop__${encodeURIComponent(stopId)}&l=masstransit`
       : `${fallbackBase}?l=masstransit`);
     return {
-      stopName, stopId, routes, mapStopUrl, mapBaseUrl,
+      stopName, stopId, routes, mapStopUrl, mapBaseUrl, stale,
       placePhoto: this._placePhoto(stopName, mapBaseUrl === fallbackBase),
     };
   }
@@ -944,7 +945,9 @@ class YandexBusCard extends YandexBusCardBase {
     const listHtml = `
       <div class="yb-list ${maxHeight ? 'scrollable' : ''}" style="${maxHeight ? '--yb-max-height:' + maxHeight + ';' : ''}">
         ${data.routes.length === 0
-          ? '<div class="yb-empty">Нет активных маршрутов</div>'
+          ? (data.stale
+            ? '<div class="yb-empty">Данные недоступны или устарели</div>'
+            : '<div class="yb-empty">Нет активных маршрутов</div>')
           : rows.join('')}
       </div>`;
 
@@ -1054,7 +1057,9 @@ class YandexBusPylonCard extends YandexBusCardBase {
     const listHtml = `
       <div class="yb-list ${maxHeight ? 'scrollable' : ''}" style="${maxHeight ? '--yb-max-height:' + maxHeight + ';' : ''}">
         ${data.routes.length === 0
-          ? '<div class="yb-empty">Нет активных маршрутов</div>'
+          ? (data.stale
+            ? '<div class="yb-empty">Данные недоступны или устарели</div>'
+            : '<div class="yb-empty">Нет активных маршрутов</div>')
           : rows.join('')}
       </div>`;
 

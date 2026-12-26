@@ -3,8 +3,9 @@ import asyncio
 import json
 import logging
 import re
-from datetime import timedelta
-from urllib.parse import parse_qs, quote, urlsplit
+from datetime import UTC, datetime, timedelta
+from typing import Never
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -124,17 +125,17 @@ def parse_yandex_stop_html(
                             return d["transports"]
                         for v in d.values():
                             res = extract(v)
-                            if res:
+                            if res is not None:
                                 return res
                     elif isinstance(d, list):
                         for item in d:
                             res = extract(item)
-                            if res:
+                            if res is not None:
                                 return res
                     return None
 
                 transports = extract(data)
-                if transports:
+                if transports is not None:
                     break
             except Exception:
                 continue
@@ -203,11 +204,49 @@ def parse_yandex_stop_html(
     routes_list.sort(key=lambda x: (1 if not x.get("next") else 0, x.get("next", "")))
 
     return {
+        "source_detected": transports is not None,
         "stop_name": parsed_name,
         "nearest": nearest_bus,
         "routes": routes_list,
         "routes_dict": routes_dict,
     }
+
+
+class TransportSourceBlocked(UpdateFailed):
+    """Stop calling the source until an operator reloads the config entry."""
+
+
+def is_challenge_html(html: str) -> bool:
+    """Recognize obvious challenge pages without bypassing them."""
+    title = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+    if title and re.search(
+        r"captcha|капч|не робот|вы робот|проверка браузера|проверка безопасности|^\s*ой!",
+        title.group(1),
+        re.I,
+    ):
+        return True
+    return bool(re.search(
+        r'<form\b[^>]*\baction\s*=\s*["\'][^"\']*(?:showcaptcha|smartcaptcha)[^"\']*["\']'
+        r'|\bid\s*=\s*["\'](?:captcha-form|smartcaptcha-container)["\']',
+        html,
+        re.I,
+    ))
+
+
+def safe_stop_redirect(current_url: str, location: str, stop_id: str, region: str) -> str:
+    """One same-stop, same-region redirect can normalize old URLs; never challenges."""
+    if not location:
+        raise ValueError("Missing redirect location")
+    target = urljoin(current_url, location)
+    canonical = resolve_stop_url(stop_id, target)
+    if map_region_from_stop_url(canonical) != region or canonical == current_url:
+        raise ValueError("Redirect changes region or loops")
+    return canonical
+
+
+def data_is_stale(data: dict | None, last_update_success: bool = True) -> bool:
+    """UI treats failed coordinator updates and cached values as not current."""
+    return not last_update_success or not data or bool(data.get("data_stale"))
 
 
 class YandexBusCoordinator(DataUpdateCoordinator):  # pragma: no cover
@@ -230,64 +269,86 @@ class YandexBusCoordinator(DataUpdateCoordinator):  # pragma: no cover
         self.session = async_get_clientsession(hass)
         self._last_good: dict | None = None
         self._consecutive_failures = 0
+        self._blocked_reason: str | None = None
+
+    async def _fetch_stop_html(self) -> str:
+        # Never let the HTTP client follow redirects to arbitrary hosts/challenges.
+        url = self.stop_url
+        for hop in range(2):
+            async with asyncio.timeout(12):
+                async with self.session.get(url, headers=HEADERS, allow_redirects=False) as response:
+                    if response.status in (401, 403, 429):
+                        raise TransportSourceBlocked(f"http_{response.status}")
+                    if response.status in (301, 302, 303, 307, 308):
+                        if hop:
+                            raise TransportSourceBlocked("redirect_refused")
+                        try:
+                            url = safe_stop_redirect(
+                                url, response.headers.get("Location", ""),
+                                self.stop_id, self.map_region,
+                            )
+                        except ValueError as err:
+                            raise TransportSourceBlocked("redirect_refused") from err
+                        continue
+                    if 400 <= response.status < 500:
+                        raise TransportSourceBlocked(f"http_{response.status}")
+                    if response.status != 200:
+                        raise UpdateFailed(f"HTTP {response.status}")
+                    html = await response.text()
+                    if is_challenge_html(html):
+                        raise TransportSourceBlocked("challenge")
+                    return html
+        raise TransportSourceBlocked("redirect_refused")
+
+    @property
+    def blocked_reason(self) -> str | None:
+        return self._blocked_reason
+
+    def _block_source(self, reason: str) -> Never:
+        self._blocked_reason = reason
+        self._consecutive_failures += 1
+        # The coordinator remains unavailable, with no further request until reload.
+        raise UpdateFailed(f"Источник остановлен ({reason}); требуется ручная проверка")
 
     async def _async_update_data(self) -> dict:
-        url = self.stop_url
+        if self._blocked_reason:
+            raise UpdateFailed(f"Источник остановлен ({self._blocked_reason})")
 
-        # Несколько попыток с коротким интервалом между ними (ретраи при сбое сети).
-        last_err: Exception | None = None
+        # Retry transient network failures only; access/rate/challenge failures stop.
         for attempt in range(3):
             try:
-                async with asyncio.timeout(12):
-                    response = await self.session.get(url, headers=HEADERS)
-                    if response.status != 200:
-                        raise UpdateFailed(f"Ошибка Яндекс.Карт: HTTP {response.status}")
-                    html = await response.text()
+                html = await self._fetch_stop_html()
+            except TransportSourceBlocked as err:
+                self._block_source(str(err))
             except Exception as err:  # noqa: BLE001
-                last_err = err
                 _LOGGER.warning(
-                    "yandex_bus_arkhangelsk: сетевая ошибка (попытка %s/%s): %s",
-                    attempt + 1, 3, err,
+                    "yandex_bus_arkhangelsk: ошибка опроса (%s/%s): %s",
+                    attempt + 1, 3, type(err).__name__,
                 )
                 if attempt < 2:
                     await asyncio.sleep(1.5 * (attempt + 1))
                 continue
 
-            # HTTP 200, но содержательно мусор (капча/редирект/пустая страница).
-            if not html or len(html) < 500 or "Яндекс" not in html:
-                last_err = ValueError("Пустой или не-сервисный ответ Яндекс.Карт")
-                _LOGGER.warning("yandex_bus_arkhangelsk: подозрительный ответ (len=%s)", len(html))
-                if attempt < 2:
-                    await asyncio.sleep(1.5 * (attempt + 1))
-                continue
-
-            data = parse_yandex_stop_html(html, self.stop_name, self.map_region)
-
-            # Если подозрительно пусто (0 маршрутов) — возможно, изменилась структура
-            # или яндекс вернул не то. Не перезаписываем последние хорошие данные.
-            if not data.get("routes"):
-                _LOGGER.warning(
-                    "yandex_bus_arkhangelsk: парсер вернул пустой список маршрутов (stop %s)",
-                    self.stop_id,
-                )
-                if self._last_good:
-                    return self._last_good
-                # Нет последних данных — вернём структуру с «нет рейсов», не падаем.
-                return data
+            # Unknown or malformed source data is not a valid zero-route response.
+            try:
+                data = parse_yandex_stop_html(html, self.stop_name, self.map_region)
+            except (TypeError, ValueError, AttributeError):
+                self._block_source("unrecognized_payload")
+            if not data.get("source_detected"):
+                self._block_source("unrecognized_payload")
 
             if data.get("stop_name"):
                 self.stop_name = data["stop_name"]
 
+            data["data_stale"] = False
+            data["stale_reason"] = ""
+            data["last_success_at"] = datetime.now(UTC).isoformat()
             self._last_good = data
             self._consecutive_failures = 0
             return data
 
         self._consecutive_failures += 1
-        _LOGGER.warning(
-            "yandex_bus_arkhangelsk: %s подряд неудачных опросов (stop %s)",
-            self._consecutive_failures, self.stop_id,
-        )
-        # Отдаём последние хорошие данные, если были — сенсор не «умирает».
-        if self._last_good:
-            return self._last_good
-        raise UpdateFailed(f"Ошибка запроса данных Яндекс.Карт: {last_err}")
+        # Expose cache only with a clear stale flag; never present it as fresh ETA.
+        if self._last_good is not None:
+            return {**self._last_good, "data_stale": True, "stale_reason": "network_error"}
+        raise UpdateFailed("Источник недоступен; подтверждённых данных нет")

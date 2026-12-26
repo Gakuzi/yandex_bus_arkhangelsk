@@ -14,7 +14,7 @@ window.ybMatchDistrict=()=>null;window.ybPlacePhotoUrl=()=>''; // no unverified 
 <script>
 const at=(n)=>{const d=new Date(Date.now()+n*60000);return [d.getHours(),d.getMinutes()].map(x=>String(x).padStart(2,'0')).join(':')};
 const routes=[['7',3],['12',8],['24',16],['60',65]].map(([route,n])=>({route,next:at(n),times:[at(n),at(n+20),at(n+40)],first_stop:'Условная начальная',last_stop:'Условная конечная',departure_time:at(n)}));
-const entity='sensor.demo_bus_stop';const hass={states:{[entity]:{attributes:{stop_name:'Демонстрационная остановка',routes}}}};
+const entity='sensor.demo_bus_stop';const stale=location.search.includes('stale');const hass={states:{[entity]:{state:stale?'unavailable':'№7',attributes:{stop_name:'Демонстрационная остановка',routes,data_stale:stale}}}};
 for(const card of [document.getElementById('board'),document.getElementById('pylon')]){card.setConfig({entity});card.hass=hass;}
 if(location.search.includes('modal')) document.querySelector('#board .yb-route').click();
 document.body.dataset.rendered=String(document.querySelectorAll('.yb-route').length);
