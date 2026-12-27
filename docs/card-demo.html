@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Демонстрация карточек транспорта</title>
+<style>
+*{box-sizing:border-box}html{font-family:system-ui,-apple-system,sans-serif;background:#121923;color:#edf2f7}body{margin:0;padding:32px 38px;--primary-text-color:#edf2f7;--secondary-text-color:#99a7ba;--primary-color:#4f9cf9;--card-background-color:#202b3b;--ha-card-background:#202b3b;--divider-color:#344254}main{max-width:1080px;margin:auto}h1{font-size:28px;margin:0 0 7px}p{margin:0 0 24px;color:#a8b8cb;font-size:15px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:start}.label{margin-bottom:10px;font-size:14px;color:#b8c5d5;font-weight:650}ha-card{display:block}ha-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--mdc-icon-size,20px);height:var(--mdc-icon-size,20px);font-size:15px;line-height:1}section{min-width:0}.light{--primary-text-color:#18263c;--secondary-text-color:#60748a;--ha-card-background:#f7fafc;--card-background-color:#fff;--hairline-color:#dbe4ed;--secondary-background-color:#edf3fa}.badge{display:inline-block;color:#bce5fd;background:#234661;border:1px solid #335c75;border-radius:20px;padding:4px 11px;font-size:12px;letter-spacing:.1em;margin-bottom:12px}ha-dialog{position:fixed;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.65);z-index:5}ha-dialog>.yb-dlg{width:var(--ha-dialog-width,520px);background:#253141;box-shadow:0 26px 70px #000b;border:1px solid #435063}footer{margin-top:22px;color:#9daabc;font-size:13px}
+</style><script>
+/* Minimal host shims. This is a visual fixture, not the Home Assistant frontend. */
+customElements.define('ha-card',class extends HTMLElement{});
+customElements.define('ha-icon',class extends HTMLElement{connectedCallback(){const name=this.getAttribute('icon')||'';this.textContent=name.includes('bus')?'▣':name.includes('moon')?'☾':'•';}});
+customElements.define('ha-dialog',class extends HTMLElement{});
+window.ybMatchDistrict=()=>null;window.ybPlacePhotoUrl=()=>''; // no unverified photos or network
+</script><script src="../custom_components/yandex_bus_arkhangelsk/www/yandex-bus-card.js"></script></head>
+<body><main><div class="badge">ДЕМО · ОФЛАЙН</div><h1>Яндекс Транспорт для Home Assistant</h1><p>Две встроенные карточки · условные маршруты и время прибытия · не живое расписание</p><div class="grid"><section><div class="label">Табло остановки</div><yandex-bus-card id="board"></yandex-bus-card></section><section class="light"><div class="label">Стела · светлая тема</div><yandex-bus-pylon-card id="pylon"></yandex-bus-pylon-card></section></div><footer>Рендер настоящего JS-компонента с синтетическими атрибутами сенсора; элементы ha-card/ha-icon/ha-dialog имитируются локально.</footer></main>
+<script>
+const at=(n)=>{const d=new Date(Date.now()+n*60000);return [d.getHours(),d.getMinutes()].map(x=>String(x).padStart(2,'0')).join(':')};
+const routes=[['7',3],['12',8],['24',16],['60',65]].map(([route,n])=>({route,next:at(n),times:[at(n),at(n+20),at(n+40)],first_stop:'Условная начальная',last_stop:'Условная конечная',departure_time:at(n)}));
+const entity='sensor.demo_bus_stop';const stale=location.search.includes('stale');const hass={states:{[entity]:{state:stale?'unavailable':'№7',attributes:{stop_name:'Демонстрационная остановка',routes,data_stale:stale}}}};
+for(const card of [document.getElementById('board'),document.getElementById('pylon')]){card.setConfig({entity});card.hass=hass;}
+if(location.search.includes('modal')) document.querySelector('#board .yb-route').click();
+document.body.dataset.rendered=String(document.querySelectorAll('.yb-route').length);
+</script></body></html>

@@ -1,58 +1,58 @@
 #!/usr/bin/env bash
-#
-# Установщик «Транспорт Архангельск» на Raspberry Pi (Home Assistant в Docker).
-#
-# Использование:
-#   ./install.sh [ssh-user@host] [путь-к-конфигу-HA]
-#
-# Примеры:
-#   ./install.sh pi@192.168.0.6                       # конфиг по умолчанию ~/homeassistant
-#   ./install.sh pi@192.168.0.6 /path/to/config
-#
-# Что делает:
-#   - заливает на Pi: custom_components/yandex_bus_arkhangelsk/ и www/yandex-bus-card.js
-#   - выполняет на Pi scripts/remote_install.sh (бэкапы, установка, рестарт HA)
-#
+# Installs only the integration and its optional legacy card; no restart unless requested.
 set -euo pipefail
 
-HOST="${1:-}"
-HA_CONFIG="${2:-homeassistant}"
+usage() {
+  cat <<'HELP'
+Использование: ./install.sh user@host [путь-к-конфигу-HA] [--dry-run] [--restart]
+По умолчанию: homeassistant относительно домашнего каталога SSH-пользователя.
+--dry-run  Только проверить локальные файлы и показать план, без SSH.
+--restart  После успешной установки перезапустить Docker-контейнер (homeassistant).
+HELP
+}
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+if [[ $# -lt 1 ]]; then usage >&2; exit 1; fi
+HOST="$1"; shift
+[[ "$HOST" =~ ^[a-zA-Z0-9._@:-]+$ && "$HOST" != -* ]] || { echo "Некорректный SSH-хост" >&2; exit 1; }
+HA_CONFIG=homeassistant
+if [[ $# -gt 0 && "$1" != --* ]]; then HA_CONFIG="$1"; shift; fi
+DRY_RUN=false
+RESTART=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY_RUN=true ;;
+    --restart) RESTART=true ;;
+    *) echo "Неизвестный параметр: $1" >&2; exit 1 ;;
+  esac
+  shift
+done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_INT="$SCRIPT_DIR/custom_components/yandex_bus_arkhangelsk"
-SRC_CARD="$SCRIPT_DIR/custom_components/yandex_bus_arkhangelsk/www/yandex-bus-card.js"
 REMOTE_SCRIPT="$SCRIPT_DIR/scripts/remote_install.sh"
-VERSION="$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null || echo unknown)"
-
-# Опциональный явный SSH-ключ (иначе берётся из ~/.ssh/config / агента)
+VERSION="$(cat "$SCRIPT_DIR/VERSION")"
+for p in "$SRC_INT/manifest.json" "$SRC_INT/www/yandex-bus-card.js" "$REMOTE_SCRIPT"; do
+  [[ -f "$p" ]] || { echo "Не найден: $p" >&2; exit 1; }
+done
 SSH_OPT=( -o BatchMode=yes )
-if [ -n "${TRANSPORT_SSH_KEY:-}" ]; then
+if [[ -n "${TRANSPORT_SSH_KEY:-}" ]]; then
   SSH_OPT+=( -i "$TRANSPORT_SSH_KEY" -o IdentitiesOnly=yes )
 fi
 
-if [ -z "$HOST" ]; then
-  echo "Ошибка: укажите хост, например ./install.sh pi@192.168.0.6" >&2
-  exit 1
-fi
-for p in "$SRC_INT" "$SRC_CARD" "$REMOTE_SCRIPT"; do
-  if [ ! -e "$p" ]; then echo "Ошибка: не найден $p" >&2; exit 1; fi
-done
+printf 'Яндекс Транспорт %s → %s:%s\nПерезапуск: %s\n' "$VERSION" "$HOST" "$HA_CONFIG" "$RESTART"
+if "$DRY_RUN"; then echo "Проверка успешна; удалённых операций нет."; exit 0; fi
 
-echo "== Транспорт Архангельск, версия $VERSION =="
-echo "   хост:      $HOST"
-echo "   конфиг HA: $HA_CONFIG"
-
-# ---- стейджинг ----
-STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/custom_components" "$STAGE/www"
-cp -r "$SRC_INT" "$STAGE/custom_components/"
-cp "$SRC_CARD" "$STAGE/www/yandex-bus-card.js"
-
-# ---- заливка ----
-ssh "${SSH_OPT[@]}" "$HOST" "rm -rf /tmp/transport_arhangelsk_stage && mkdir -p /tmp/transport_arhangelsk_stage"
-scp -q "${SSH_OPT[@]}" -r "$STAGE/." "$HOST:/tmp/transport_arhangelsk_stage/"
-scp -q "${SSH_OPT[@]}" "$REMOTE_SCRIPT" "$HOST:/tmp/transport_arhangelsk_stage/remote_install.sh"
-
-# ---- выполнение на Pi ----
-ssh "${SSH_OPT[@]}" "$HOST" "bash /tmp/transport_arhangelsk_stage/remote_install.sh \"$HA_CONFIG\""
-echo; echo "Готово."
+# Private, unique staging directory, created by the target user.
+REMOTE_STAGE="$(ssh "${SSH_OPT[@]}" "$HOST" 'mktemp -d /tmp/yandex-transport.XXXXXXXX')"
+[[ "$REMOTE_STAGE" =~ ^/tmp/yandex-transport\.[a-zA-Z0-9]+$ ]] || {
+  echo "Не удалось получить безопасный путь временной папки" >&2; exit 1;
+}
+cleanup() {
+  ssh "${SSH_OPT[@]}" "$HOST" "rm -rf -- '$REMOTE_STAGE'" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+scp -q "${SSH_OPT[@]}" -r "$SRC_INT" "$HOST:$REMOTE_STAGE/"
+scp -q "${SSH_OPT[@]}" "$REMOTE_SCRIPT" "$HOST:$REMOTE_STAGE/remote_install.sh"
+# POSIX single-quote the path, including embedded apostrophes.
+replacement="'\\''"
+quoted_config="'${HA_CONFIG//\'/$replacement}'"
+ssh "${SSH_OPT[@]}" "$HOST" "bash '$REMOTE_STAGE/remote_install.sh' $quoted_config '$RESTART'"

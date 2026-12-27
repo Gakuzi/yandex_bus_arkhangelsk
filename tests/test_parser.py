@@ -10,7 +10,11 @@ import pytest
 
 from custom_components.yandex_bus_arkhangelsk.coordinator import (
     extract_stop_id,
+    map_region_from_stop_url,
+    parse_stop_reference,
     parse_yandex_stop_html,
+    resolve_stop_url,
+    route_map_url,
 )
 
 
@@ -183,3 +187,70 @@ def test_uses_scheduled_when_estimated_missing():
     }
     result = parse_yandex_stop_html(_html_with([transport]), "Ост")
     assert result["routes"][0]["next"] == "06:40"
+
+@pytest.mark.parametrize(
+    ("raw", "stop_id", "region", "stop_path"),
+    [
+        ("9831201", "9831201", "20/arkhangelsk", "9831201"),
+        ("stop__9831201/", "9831201", "20/arkhangelsk", "9831201"),
+        ("https://yandex.ru/maps/20/arkhangelsk/stops/stop__9831201/?l=masstransit",
+         "9831201", "20/arkhangelsk", "stop__9831201"),
+        ("https://yandex.ru/maps/213/moscow/stops/stop__9642962/?utm_source=test",
+         "9642962", "213/moscow", "stop__9642962"),
+        ("https://yandex.ru/maps/2/saint-petersburg/stops/123456/",
+         "123456", "2/saint-petersburg", "123456"),
+        # Public URL format documented by https://www.home-assistant.io/integrations/yandex_transport
+        ("https://yandex.ru/maps/213/moscow/?ll=37.722565%2C55.806662&"
+         "masstransit%5BstopId%5D=stop__9642962&mode=masstransit&z=16.52",
+         "9642962", "213/moscow", "stop__9642962"),
+        ("https://yandex.ru/maps/2/saint-petersburg/?masstransit[stopId]=stop__123456",
+         "123456", "2/saint-petersburg", "stop__123456"),
+    ],
+)
+def test_stop_reference_keeps_city(raw, stop_id, region, stop_path):
+    actual_id, url = parse_stop_reference(raw)
+    assert actual_id == stop_id
+    assert url == f"https://yandex.ru/maps/{region}/stops/{stop_path}/?l=masstransit"
+    assert resolve_stop_url(stop_id, url) == url
+    assert map_region_from_stop_url(url) == region
+
+
+@pytest.mark.parametrize("raw", [
+    "", "some text 9831201", "https://evil.example/maps/20/arkhangelsk/stops/9831201/",
+    "https://yandex.ru.evil.example/maps/20/arkhangelsk/stops/9831201/",
+    "https://username@yandex.ru/maps/20/arkhangelsk/stops/9831201/",
+    "http://yandex.ru/maps/20/arkhangelsk/stops/9831201/",
+    "https://yandex.ru:444/maps/20/arkhangelsk/stops/9831201/",
+    "https://yandex.ru/maps/20/arkhangelsk/stops/9831201/extra",
+    "https://yandex.ru/maps/20/../stops/9831201/",
+    "https://yandex.ru/maps/20/arkhangelsk/?stop=9831201",
+    "https://yandex.ru/maps/213/moscow/?masstransit[stopId]=stop__123456&"
+    "masstransit%5BstopId%5D=stop__456789",
+    "https://yandex.ru/maps/213/moscow/?masstransit[stopId]=station__123456",
+    "https://yandex.ru/maps/213/moscow/?masstransit[stopId]=",
+    "https://yandex.ru/maps/?masstransit[stopId]=stop__123456",
+    "https://evil.example/maps/213/moscow/?masstransit[stopId]=stop__123456",
+])
+def test_stop_reference_rejects_bad_urls(raw):
+    with pytest.raises(ValueError):
+        parse_stop_reference(raw)
+
+
+def test_old_entry_and_mismatched_stored_url():
+    assert resolve_stop_url("9831201") == (
+        "https://yandex.ru/maps/20/arkhangelsk/stops/9831201/?l=masstransit"
+    )
+    with pytest.raises(ValueError):
+        resolve_stop_url("123456", resolve_stop_url("9831201"))
+
+
+def test_route_link_uses_city_and_encodes_id():
+    data = parse_yandex_stop_html(
+        _html_with([_mock_transport("7", "line&x", ["08:15"], "A", "B", "")]),
+        "Демо", "213/moscow",
+    )
+    assert data["routes"][0]["map_url"] == (
+        "https://yandex.ru/maps/213/moscow/?masstransit%5BlineId%5D=line%26x&l=masstransit"
+    )
+    with pytest.raises(ValueError):
+        route_map_url("evil.com", "x")

@@ -1,48 +1,66 @@
 #!/usr/bin/env bash
-#
-# Удалённая часть установщика «Транспорт Архангельск».
-# Выполняется НА Raspberry Pi (по ssh), в контексте конфига Home Assistant.
-#
-# Аргументы:
-#   $1 — путь к конфигу HA (по умолчанию ~/homeassistant)
-#
+# Executed on the target over SSH. Existing files are moved to a distinct backup.
 set -euo pipefail
-
-TARGET="${1:-${HA_CONFIG:-~/homeassistant}}"
-SRC=/tmp/transport_arhangelsk_stage
-TS="$(date +%Y%m%d_%H%M%S)"
-
-echo "== Целевой конфиг HA: $TARGET =="
-sudo mkdir -p "$TARGET/custom_components" "$TARGET/www"
+TARGET="${1:-homeassistant}"
+RESTART="${2:-false}"
+[[ "$RESTART" == true || "$RESTART" == false ]] || exit 1
+[[ "$TARGET" == /* ]] || TARGET="$HOME/$TARGET"
+[[ -d "$TARGET" && -f "$TARGET/configuration.yaml" ]] || {
+  echo "Не найден configuration.yaml: $TARGET (укажи действующий каталог HA)" >&2; exit 1;
+}
+TARGET="$(cd "$TARGET" && pwd -P)"
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/yandex_bus_arkhangelsk"
+[[ -f "$SRC/manifest.json" && -f "$SRC/www/yandex-bus-card.js" ]] || {
+  echo "Неполный комплект интеграции" >&2; exit 1;
+}
+if [[ "$RESTART" == true ]]; then
+  command -v docker >/dev/null
+  sudo docker inspect homeassistant >/dev/null
+fi
 
 DEST_INT="$TARGET/custom_components/yandex_bus_arkhangelsk"
 DEST_CARD="$TARGET/www/yandex-bus-card.js"
+# Refuse symlink destinations to keep installation within the selected config.
+[[ ! -L "$TARGET/custom_components" && ! -L "$TARGET/www" && ! -L "$DEST_INT" && ! -L "$DEST_CARD" ]] || {
+  echo "Символические ссылки в целевом пути не поддерживаются" >&2; exit 1;
+}
+[[ ! -e "$DEST_INT" || -d "$DEST_INT" ]] || exit 1
+[[ ! -e "$DEST_CARD" || -f "$DEST_CARD" ]] || exit 1
+sudo mkdir -p "$TARGET/custom_components" "$TARGET/www"
+BK="$(sudo mktemp -d "$TARGET/.transport-backup.XXXXXXXX")"
+TEMP="$(sudo mktemp -d "$TARGET/.transport-install.XXXXXXXX")"
+old_int=false; old_card=false; new_int=false; new_card=false
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  if [[ "$rc" != 0 ]]; then
+    echo "Ошибка копирования; откат из $BK" >&2
+    if "$new_card"; then sudo rm -f -- "$DEST_CARD"; fi
+    if "$old_card"; then sudo mv -- "$BK/yandex-bus-card.js" "$DEST_CARD"; fi
+    if "$new_int"; then sudo mv -- "$DEST_INT" "$TEMP/failed-component"; fi
+    if "$old_int"; then sudo mv -- "$BK/yandex_bus_arkhangelsk" "$DEST_INT"; fi
+  fi
+  # Only the unique, created-by-us staging path is removed.
+  sudo rm -rf -- "$TEMP"
+  exit "$rc"
+}
+trap cleanup EXIT
 
-# бэкапы архивом ВНЕ custom_components/ (папка вида x.bak_Y в custom_components/
-# ломает импорт Home Assistant)
-BK="/home/pi/ha_backup_transport_${TS}"
-sudo mkdir -p "$BK"
-if [ -d "$DEST_INT" ]; then
-  sudo tar czf "$BK/yandex_bus_arkhangelsk.tar.gz" -C "$(dirname "$DEST_INT")" yandex_bus_arkhangelsk 2>/dev/null || true
-  echo "бэкап интеграции: $BK/yandex_bus_arkhangelsk.tar.gz"
+# Fully stage before moving anything already installed.
+sudo cp -a "$SRC" "$TEMP/yandex_bus_arkhangelsk"
+sudo cp "$SRC/www/yandex-bus-card.js" "$TEMP/yandex-bus-card.js"
+OWNER="$(stat -c '%u:%g' "$TARGET")"
+sudo chown -R "$OWNER" "$TEMP/yandex_bus_arkhangelsk" "$TEMP/yandex-bus-card.js"
+if [[ -d "$DEST_INT" ]]; then sudo mv -- "$DEST_INT" "$BK/yandex_bus_arkhangelsk"; old_int=true; fi
+if [[ -f "$DEST_CARD" ]]; then sudo mv -- "$DEST_CARD" "$BK/yandex-bus-card.js"; old_card=true; fi
+sudo mv -- "$TEMP/yandex_bus_arkhangelsk" "$DEST_INT"; new_int=true
+sudo mv -- "$TEMP/yandex-bus-card.js" "$DEST_CARD"; new_card=true
+echo "Установка завершена; резервная копия: $BK"
+# Once copying completed, retain the installed files and backup even if restart fails.
+trap - EXIT
+sudo rm -rf -- "$TEMP"
+if [[ "$RESTART" == true ]]; then
+  sudo docker restart homeassistant
+else
+  echo "HA не перезапускался. Перезапустите его штатно, когда будете готовы."
 fi
-if [ -f "$DEST_CARD" ]; then
-  sudo cp -a "$DEST_CARD" "$BK/yandex-bus-card.js.mine" 2>/dev/null || true
-  echo "бэкап карточки: $BK/yandex-bus-card.js.mine"
-fi
-
-# 1) интеграция: полная чистая замена
-sudo rm -rf "$DEST_INT"
-sudo cp -r "$SRC/custom_components/yandex_bus_arkhangelsk" "$DEST_INT"
-sudo find "$DEST_INT" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
-
-# 2) карточка
-sudo cp -f "$SRC/www/yandex-bus-card.js" "$DEST_CARD"
-
-# права на пользователя pi
-sudo chown -R pi:pi "$DEST_INT" "$DEST_CARD"
-
-echo
-echo "== Перезапуск Home Assistant =="
-sudo docker restart homeassistant
-echo "== Установка завершена. HA перезапущен. =="

@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Add Bus Stop",
-        "description": "Paste the Yandex Maps stop URL or enter its numeric ID.",
+        "description": "Paste the full Yandex Maps stop URL with the city in the path. A numeric ID alone uses the legacy Arkhangelsk region.",
         "data": {
           "stop_id": "Stop URL or ID",
           "stop_name": "Custom stop name (optional)"

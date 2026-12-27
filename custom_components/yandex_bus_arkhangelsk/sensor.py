@@ -6,7 +6,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_STOP_NAME, CONF_TRACKED_ROUTES, DOMAIN
-from .coordinator import YandexBusCoordinator
+from .coordinator import YandexBusCoordinator, data_is_stale
 
 
 async def async_setup_entry(
@@ -45,16 +45,23 @@ class YandexBusMainSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def native_value(self) -> str:
-        if not self.coordinator.data:
-            return "Нет данных"
+        if data_is_stale(self.coordinator.data, self.coordinator.last_update_success):
+            return "Данные недоступны или устарели"
         return self.coordinator.data.get("nearest", "Нет данных")
 
     @property
     def extra_state_attributes(self) -> dict:
         if not self.coordinator.data:
-            return {}
+            return {"data_stale": True, "stale_reason": self.coordinator.blocked_reason}
         return {
+            "data_stale": data_is_stale(
+                self.coordinator.data, self.coordinator.last_update_success
+            ),
+            "last_success_at": self.coordinator.data.get("last_success_at"),
+            "stale_reason": self.coordinator.blocked_reason
+            or self.coordinator.data.get("stale_reason"),
             "stop_id": self.coordinator.stop_id,
+            "stop_url": self.coordinator.stop_url,
             "stop_name": self.coordinator.data.get("stop_name"),
             "routes": self.coordinator.data.get("routes", []),
         }
@@ -74,8 +81,8 @@ class YandexBusRouteSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def native_value(self) -> str:
-        if not self.coordinator.data:
-            return "Нет рейсов"
+        if data_is_stale(self.coordinator.data, self.coordinator.last_update_success):
+            return "Данные недоступны или устарели"
         route_info = self.coordinator.data.get("routes_dict", {}).get(self.route)
         if route_info:
             return route_info.get("next", "Нет рейсов")
@@ -84,9 +91,18 @@ class YandexBusRouteSensor(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict:
         if not self.coordinator.data:
-            return {"route": self.route, "next_times": []}
+            return {
+                "route": self.route, "next_times": [], "data_stale": True,
+                "stale_reason": self.coordinator.blocked_reason,
+            }
         route_info = self.coordinator.data.get("routes_dict", {}).get(self.route, {})
         return {
+            "data_stale": data_is_stale(
+                self.coordinator.data, self.coordinator.last_update_success
+            ),
+            "last_success_at": self.coordinator.data.get("last_success_at"),
+            "stale_reason": self.coordinator.blocked_reason
+            or self.coordinator.data.get("stale_reason"),
             "route": self.route,
             "next_times": route_info.get("times", []),
             "map_url": route_info.get("map_url"),
