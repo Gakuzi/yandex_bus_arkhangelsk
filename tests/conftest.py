@@ -32,6 +32,13 @@ core = _stub("homeassistant.core", HomeAssistant=type("HomeAssistant", (), {}))
 # homeassistant.config_entries
 _stub("homeassistant.config_entries", ConfigEntry=type("ConfigEntry", (), {}))
 
+# homeassistant.exceptions: the setup entry lifecycle distinguishes terminal vs retry.
+_stub(
+    "homeassistant.exceptions",
+    ConfigEntryError=type("ConfigEntryError", (Exception,), {}),
+    ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}),
+)
+
 # homeassistant.helpers (просто пространство имён)
 helpers = _stub("homeassistant.helpers")
 

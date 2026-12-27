@@ -5,6 +5,7 @@ from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 
 from .const import (
     CONF_SCAN_INTERVAL,
@@ -39,7 +40,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = YandexBusCoordinator(
         hass, stop_id, stop_name, interval_sec, entry.data.get(CONF_STOP_URL)
     )
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady as err:
+        if coordinator.blocked_reason is None:
+            # Genuine transient failures still use Home Assistant's normal retry.
+            raise
+        # HA otherwise creates a new coordinator on its scheduled setup retry,
+        # losing the terminal source block. SETUP_ERROR does not schedule a retry.
+        raise ConfigEntryError(
+            f"Источник остановлен ({coordinator.blocked_reason}); "
+            "требуется ручная проверка"
+        ) from err
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
 

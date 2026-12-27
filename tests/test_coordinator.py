@@ -2,15 +2,29 @@
 
 import asyncio
 import json
+import os
+import time
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
+from custom_components.yandex_bus_arkhangelsk import async_setup_entry
+from custom_components.yandex_bus_arkhangelsk.const import (
+    CONF_STOP_ID,
+    CONF_STOP_NAME,
+    CONF_STOP_URL,
+    CONF_TRACKED_ROUTES,
+    DOMAIN,
+)
 from custom_components.yandex_bus_arkhangelsk.coordinator import (
     YandexBusCoordinator,
     data_is_stale,
     is_challenge_html,
+    parse_stop_reference,
     parse_yandex_stop_html,
     resolve_stop_url,
 )
@@ -189,3 +203,140 @@ def test_blocked_source_keeps_previous_cache_but_never_refetches():
     with pytest.raises(UpdateFailed):
         _refresh(coordinator)
     assert len(coordinator.session.calls) == 2
+
+
+def _entry_setup(coordinator):
+    """Exercise the actual integration setup entry, not just the HTTP reader."""
+    entry = SimpleNamespace(
+        entry_id="synthetic-entry",
+        data={
+            CONF_STOP_ID: coordinator.stop_id,
+            CONF_STOP_NAME: coordinator.stop_name,
+            CONF_STOP_URL: coordinator.stop_url,
+            CONF_TRACKED_ROUTES: ["7"],
+        },
+        options={},
+        add_update_listener=lambda callback: callback,
+        async_on_unload=lambda callback: None,
+    )
+    setup_platforms = AsyncMock()
+    hass = SimpleNamespace(
+        data={DOMAIN: {"card_registered": True}},
+        config_entries=SimpleNamespace(async_forward_entry_setups=setup_platforms),
+    )
+
+    async def first_refresh():
+        # Documented HA coordinator behaviour: initial UpdateFailed becomes
+        # ConfigEntryNotReady, which HA would schedule for another setup.
+        try:
+            coordinator.data = await coordinator._async_update_data()
+        except UpdateFailed as err:
+            raise ConfigEntryNotReady(str(err)) from err
+
+    coordinator.async_config_entry_first_refresh = first_refresh
+    return hass, entry, setup_platforms
+
+
+@pytest.mark.parametrize(("response", "reason"), [
+    (Response(status=401), "http_401"),
+    (Response(status=403), "http_403"),
+    (Response(status=429), "http_429"),
+    (Response(status=404), "http_404"),
+    (Response(html="<title>CAPTCHA</title>"), "challenge"),
+    (Response(html="<html>invalid feed</html>"), "unrecognized_payload"),
+    (Response(status=302, location="https://example.invalid/stop"), "redirect_refused"),
+])
+def test_setup_source_block_is_terminal(response, reason):
+    coordinator = _coordinator(response)
+    hass, entry, setup_platforms = _entry_setup(coordinator)
+    original_data = dict(entry.data)
+    with patch(
+        "custom_components.yandex_bus_arkhangelsk.YandexBusCoordinator",
+        return_value=coordinator,
+    ), pytest.raises(ConfigEntryError, match=reason) as exc:
+        asyncio.run(async_setup_entry(hass, entry))
+    assert isinstance(exc.value.__cause__, ConfigEntryNotReady)
+    assert coordinator.blocked_reason == reason
+    assert len(coordinator.session.calls) == 1
+    assert entry.entry_id not in hass.data[DOMAIN]
+    assert entry.data == original_data
+    setup_platforms.assert_not_awaited()
+    with pytest.raises(UpdateFailed):
+        _refresh(coordinator)
+    assert len(coordinator.session.calls) == 1
+
+
+def test_setup_transient_failure_remains_retryable():
+    coordinator = _coordinator(ConnectionError(), Response(status=503), ConnectionError())
+    hass, entry, setup_platforms = _entry_setup(coordinator)
+    with patch(
+        "custom_components.yandex_bus_arkhangelsk.YandexBusCoordinator",
+        return_value=coordinator,
+    ), patch("asyncio.sleep", new=AsyncMock()), pytest.raises(ConfigEntryNotReady):
+        asyncio.run(async_setup_entry(hass, entry))
+    assert coordinator.blocked_reason is None
+    assert len(coordinator.session.calls) == 3
+    setup_platforms.assert_not_awaited()
+
+
+def test_setup_success_preserves_entry_config_and_selected_route():
+    coordinator = _coordinator(Response(html=_html()))
+    hass, entry, setup_platforms = _entry_setup(coordinator)
+    original_data = dict(entry.data)
+    with patch(
+        "custom_components.yandex_bus_arkhangelsk.YandexBusCoordinator",
+        return_value=coordinator,
+    ) as factory:
+        assert asyncio.run(async_setup_entry(hass, entry)) is True
+    assert hass.data[DOMAIN][entry.entry_id] is coordinator
+    assert entry.data == original_data
+    assert entry.data[CONF_TRACKED_ROUTES] == ["7"]
+    assert factory.call_args.args[1] == coordinator.stop_id
+    assert factory.call_args.args[4] == coordinator.stop_url
+    setup_platforms.assert_awaited_once_with(entry, ["sensor"])
+
+
+# All route/stop IDs in this matrix are invented fixtures. It checks the URL
+# grammar and local-time text invariance, never availability of real stops.
+@pytest.mark.parametrize(("region", "zone"), [
+    ("10001/kaliningrad", "Europe/Kaliningrad"),
+    ("20/arkhangelsk", "Europe/Moscow"),
+    ("213/moscow", "Europe/Moscow"),
+    ("2/saint-petersburg", "Europe/Moscow"),
+    ("10002/samara", "Europe/Samara"),
+    ("10003/yekaterinburg", "Asia/Yekaterinburg"),
+    ("10004/omsk", "Asia/Omsk"),
+    ("10005/novosibirsk", "Asia/Novosibirsk"),
+    ("10006/irkutsk", "Asia/Irkutsk"),
+    ("10007/yakutsk", "Asia/Yakutsk"),
+    ("10008/vladivostok", "Asia/Vladivostok"),
+    ("10009/magadan", "Asia/Magadan"),
+    ("10010/petropavlovsk-kamchatskiy", "Asia/Kamchatka"),
+])
+def test_region_and_timezone_are_not_lost(region, zone):
+    previous_zone = os.environ.get("TZ")
+    try:
+        os.environ["TZ"] = zone
+        time.tzset()
+        raw = f"https://yandex.ru/maps/{region}/?masstransit%5BstopId%5D=stop__123456"
+        stop_id, url = parse_stop_reference(raw)
+        assert stop_id == "123456"
+        assert url == f"https://yandex.ru/maps/{region}/stops/stop__123456/?l=masstransit"
+        coordinator = _coordinator(Response(html=_html().replace("08:15", "00:05")))
+        coordinator.stop_id = stop_id
+        coordinator.stop_url = url
+        coordinator.map_region = region
+        result = _refresh(coordinator)
+        assert coordinator.session.calls == [url]
+        assert result["routes_dict"]["7"]["next"] == "00:05"
+        assert f"/maps/{region}/?" in result["routes_dict"]["7"]["map_url"]
+        # last_success_at is an absolute UTC instant regardless of host zone.
+        stamp = datetime.fromisoformat(result["last_success_at"])
+        assert stamp.utcoffset() == UTC.utcoffset(None)
+        assert abs((datetime.now(UTC) - stamp).total_seconds()) < 5
+    finally:
+        if previous_zone is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous_zone
+        time.tzset()
